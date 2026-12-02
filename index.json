@@ -7,10 +7,10 @@
    "sha256": "4277ef88db6dc8c8e11bc4f7b388c2ba29731d7b67b015519895392e0c7cbd19"
   },
   "events/2026-12.jsonl": {
-   "bytes": 9605,
+   "bytes": 15133,
    "compressed": false,
-   "lines": 40,
-   "sha256": "b4973af7b8554e8b7a42c59c3f970516ab3cad4e3d3f5d01dd2026ba1ce71eb7"
+   "lines": 63,
+   "sha256": "ffe5c1798f1f0f2f8e6420a428cd026cf65975b847a17e4868bd3cb876c5d908"
   },
   "snapshots/2026-11.jsonl": {
    "bytes": 612805,
@@ -19,18 +19,18 @@
    "sha256": "7dc3dca5c9b62f698af63a991aa44598343ed8ed0163465b48bc2e54ea9a7971"
   },
   "snapshots/2026-12.jsonl": {
-   "bytes": 10730,
+   "bytes": 20837,
    "compressed": false,
-   "lines": 62,
-   "sha256": "7a44b1697fe2aba0b549784473a1d0b425c196e739b06dcddcd58ffd2e7c16ec"
+   "lines": 120,
+   "sha256": "58be8f9364681f78aca76315fa96a9e3b74409d9f91e6da3f4677b839c6333fa"
   }
  },
  "format_version": 1,
- "last_run_at": "2026-12-01T07:01:18Z",
+ "last_run_at": "2026-12-02T04:40:07Z",
  "months": [
   "2026-11",
   "2026-12"
  ],
- "runs": 61,
- "total_bytes": 1107589
+ "runs": 62,
+ "total_bytes": 1123224
 }
