@@ -4,9 +4,11 @@ name: refresh
 # Nothing runs unless the repository variable REFRESH_ENABLED is 'true'.
 #
 # Request budget: one run makes at most 800 collector requests (--max-requests 800, also the config's
-# max_requests). 24 runs a day, the most the schedule asks for, are at most 19,200 requests a day. The schedule asks for one start an hour; a run takes about
-# 6 minutes and runs never overlap (concurrency below), so a normal hour stays under the built-in
-# token's 1,000 requests an hour. A run started by hand adds up to 800 more; the collector stops on a rate limit.
+# max_requests). Unchanged repositories with a successful prior refresh and a commits baseline save two
+# requests each for commits and README. 24 runs a day, the most the schedule asks for, are at most 19,200
+# requests a day. The schedule asks for one start an hour and runs never overlap (concurrency below), so a
+# normal hour stays under the built-in token's 1,000 requests an hour. A run started by hand adds up to 800
+# more. The collector stops on a rate limit.
 #
 # Publishing guard: the collect job fails, after printing the reason, when the run stopped for anything but
 # the request budget (rate_limited, search_rate_limited, code_search_rate_limited, network, unauthorized) or the exported

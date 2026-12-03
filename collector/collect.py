@@ -50,7 +50,11 @@ Order of work in `collect`:
    by the name the listing gave; counted in the report's `denied`, removed
    from the run's listings; roots and included ids are never denied),
    in fetch order (see fetch_order), bounded by max_repositories. For each: GET /repositories/{id} (by id,
-   so renames are followed), then GET .../commits?sha=<default branch>&
+   so renames are followed). When pushed_at and default_branch match a
+   previous observation with a commits baseline and an ok refresh, skip
+   commits and readme, mark unchanged_since_previous and count the skip
+   in collection_report.unchanged_skipped. Otherwise fetch commits and
+   readme as usual: GET .../commits?sha=<default branch>&
    since=<run_at minus the window>&per_page=100 (page cap; a cap sets
    commits_complete false; a 409 is GitHub's answer for an empty
    repository but can also mean the repository is temporarily
@@ -59,9 +63,10 @@ Order of work in `collect`:
    Such repositories are counted in collection_report.commits_unavailable
    and, unlike every other incomplete listing, do not make the run
    incomplete, so a truly empty repository cannot keep every run
-   incomplete), GET .../releases?per_page=30
-   (drafts, unpublished and id-less entries skipped), GET .../readme with
-   the raw media type (cut to readme_bytes). Statuses: 404/410 ->
+   incomplete) and GET .../readme with the raw media type (cut to
+   readme_bytes). Always GET .../releases?per_page=30 (drafts, unpublished
+   and id-less entries skipped), since publishing a release need not push
+   a commit. Statuses: 404/410 ->
    not_found, 451 and plain 403 -> blocked, other non-200 -> failed; a
    malformed body, a redirect, an oversize body, bad JSON or a transport
    failure on the metadata request -> failed. The same on a sub-request
@@ -96,7 +101,7 @@ import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
-from . import github, schema
+from . import github, schema, store
 from .paths import EXAMPLE_CONFIG_PATH, REPO_ROOT  # noqa: F401  (REPO_ROOT re-exported for callers)
 
 DEFAULT_COMMIT_WINDOW_DAYS = 30
@@ -519,6 +524,7 @@ def adapt_repository(data, rid, path):
     if stars is not None and (stars < 0 or stars > schema.MAX_SAFE_INT):
         stars = None
         notes.append("range:stargazers_count")
+    pushed_at = data.get("pushed_at")
     return {
         "full_name": full_name,
         "owner": full_name.split("/")[0],
@@ -529,6 +535,7 @@ def adapt_repository(data, rid, path):
         "archived": _field(data, "archived", (bool,), path, nullable=True),
         "stars": stars,
         "default_branch": _field(data, "default_branch", (str,), path, nullable=True),
+        "pushed_at": _timestamp(pushed_at, path + ".pushed_at") if pushed_at is not None else None,
     }, notes
 
 
@@ -655,10 +662,11 @@ def _failure_kind(exc):
 class _Collection:
     """The state of one collect() call and its phases: searches, forks walk, candidate choice, fetches, report."""
 
-    def __init__(self, client, config, run_at):
+    def __init__(self, client, config, run_at, previous_state):
         self.client = client
         self.config = config
         self.run_at = run_at
+        self.previous_state = previous_state
         self.caps = config["page_caps"]
         self.run = {"run_at": run_at, "roots": [], "searches": [], "repositories": []}
         self.report = {
@@ -930,7 +938,7 @@ class _Collection:
             self.fetch_repository(rid, since)
 
     def fetch_repository(self, rid, since):
-        """Metadata, then commits, releases and readme of one candidate."""
+        """Metadata and releases of one candidate, plus commits and readme when needed."""
         full_name = self.names[rid]
         path = "/repositories/%d" % rid
         repositories = self.run["repositories"]
@@ -956,10 +964,15 @@ class _Collection:
         repo = _empty_repository(rid, meta["full_name"], "ok")
         repo.update(meta)
         repositories.append(repo)
-        if meta["default_branch"] is not None:
+        previous = store.get_observation(self.previous_state, rid) if self.previous_state is not None else None
+        unchanged = store.can_reuse_commits_and_readme(previous, meta["pushed_at"], meta["default_branch"])
+        if unchanged:
+            repo["unchanged_since_previous"] = True
+        elif meta["default_branch"] is not None:
             self.fetch_commits(repo, since)
         self.fetch_releases(repo)
-        self.fetch_readme(repo)
+        if not unchanged:
+            self.fetch_readme(repo)
 
     def fetch_commits(self, repo, since):
         rid = repo["repository_id"]
@@ -1023,6 +1036,7 @@ class _Collection:
         report["not_fetched_repository_ids"] = sorted(unfetched)[: schema.MAX_IDS]
         run["repositories"].sort(key=lambda r: r["repository_id"])
         complete = self.is_complete()
+        report["unchanged_skipped"] = sum(r.get("unchanged_since_previous", False) for r in run["repositories"])
         run["collection_report"] = {
             "complete": complete,
             "stopped": report["stopped"],
@@ -1033,6 +1047,7 @@ class _Collection:
             "filtered_out": min(report["filtered_out"], schema.MAX_SAFE_INT),
             "denied": report["denied"],
             "commits_unavailable": len(self.commits_unavailable),
+            "unchanged_skipped": report["unchanged_skipped"],
         }
         if report["skipped_searches"]:
             run["collection_report"]["skipped_searches"] = report["skipped_searches"]
@@ -1062,16 +1077,20 @@ class _Collection:
         )
 
 
-def collect(client, config, run_at, last_attempted=None):
+def collect(client, config, run_at, last_attempted=None, *, previous_state=None):
     """Return (run, report). The run passes schema.validate_run; the report says what did not happen.
 
     `last_attempted` ({repository id: timestamp}, see last_attempted_from_state)
-    sets the fetch order of the candidates (fetch_order); None orders them
-    newest id first after the roots and included repositories.
+    sets the fetch order of the candidates (fetch_order). A validated
+    `previous_state` supplies that order by default and can let commits
+    and readme be reused. With neither, candidates after the roots and
+    included repositories are ordered newest id first.
     """
     config = validate_config(dict(config))
     schema.TIMESTAMP.check(run_at, "run_at")
-    collection = _Collection(client, config, run_at)
+    if last_attempted is None and previous_state is not None:
+        last_attempted = last_attempted_from_state(previous_state)
+    collection = _Collection(client, config, run_at, previous_state)
     try:
         collection.run_searches()
         collection.walk_forks()
