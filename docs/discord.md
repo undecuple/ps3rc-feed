@@ -4,9 +4,9 @@
 and no webhook address, and `python3 -B -m collector discord --feed data/feed.json
 [--delivery-state data/discord-state.json]` only prints the plan (it reads the two files and writes nothing).
 `collector/discord_send.py` posts the planned messages, and only `discord --send` reaches it.
-`.github/workflows/discord.yml` calls it after each refresh, but only when the repository variable `DISCORD_ENABLED`
-is `true` and the repository secret `DISCORD_WEBHOOK_URL` exists. Both are the repository owner's settings, so
-nothing is posted until the owner sets them.
+`.github/workflows/discord.yml` calls it after a successful refresh on `main` when the repository variable
+`DISCORD_ENABLED` is `true`. The CLI checks the `DISCORD_WEBHOOK_URL` secret only when it has messages to send. Both are the repository
+owner's settings, so nothing is posted until the owner sets them.
 
 ## What would be sent
 
@@ -15,22 +15,22 @@ nothing is posted until the owner sets them.
 | `repository_discovered`, `release_published` | one message each, oldest first, at most 5 per plan |
 | more than 5 of those | one `[MORE]` message that only counts them and links the site |
 | `commits_observed` | one digest per plan: up to 10 repositories, then "and N more" |
-| anything else (forks, fork activity, game association changes, stale notices) | never sent, only marked seen |
+| anything else (`fork_discovered`, fork activity, game association changes, stale notices) | never sent, only marked seen |
 
-A message names the repository, the game when the label is reviewed (strong or medium confidence, otherwise
-"game unknown"), a fixed sentence saying the association is inferred, and the repository link in angle brackets
-(no preview). Repository text (names, descriptions, release tags) is plain text only: controls stripped, mention
-forms neutralised, links removed, Markdown punctuation escaped, bounded. Every payload sets `allowed_mentions` to
-an empty `parse` list and suppresses embeds.
+`[NEW]` and `[RELEASE]` name the repository and the game when the label has strong or medium confidence,
+otherwise "game unknown". They include a repository link in angle brackets when available. `[NEW]` can name a
+fork and says the game association is inferred. `[RELEASE]` includes the release summary when available.
+`[COMMITS]` lists repositories and game labels and links to the site. Repository text (names, descriptions, release tags)
+is plain text only. The planner strips controls and links, neutralises mentions, escapes Markdown punctuation and
+limits the length. Every payload sets `allowed_mentions` to an empty `parse` list and suppresses embeds.
 
 ## Delivery state
 
-`{"format_version": 1, "seen": [event ids], "attempts": {event id: failed sends}}`. An event in `seen` is never
-planned again. With no state the plan is a **baseline**: no messages, and every event in the feed becomes seen, so
-switching notifications on never posts the history. After a send, `apply_delivery` marks the events of delivered
+`{"format_version": 1, "seen": [event ids], "attempts": {event id: failed sends}}`. An event is skipped while its
+id remains in `seen`. With no state the plan records a **baseline**. It marks every event in the feed seen and sends
+no messages, so switching notifications on never posts the history. After a send, `apply_delivery` marks the events of delivered
 messages seen; the events of a failed message keep a failure count and are tried again on the next plan, and are
-given up (seen) after 3 failures. `seen` keeps the newest 2000 ids; the feed holds at most 500 events, and an id
-that left the feed cannot return.
+given up (seen) after 3 counted failures. `seen` keeps the newest 2000 ids.
 
 The state holds event ids only (already public in the feed). The webhook address is a secret and is never stored
 in it, in the repository or in a log.
@@ -56,8 +56,7 @@ in it, in the repository or in a log.
   that message). A 5xx or a network error (`error`), an exhausted rate limit (`limited`), a rejected webhook (401,
   403, 404: `rejected`) and messages not attempted count nothing, so an outage or a removed webhook does not use up
   the retries; the next run tries again, one request at a time.
-- Delivery is at least once: if a timeout hits after Discord took the message, the next run sends it again, so a
-  message can very rarely appear twice.
+- Delivery is best effort. If Discord accepts a POST but the sender times out, a later run can post it again.
 - The output lists each message with its result (`ok`, `failed`, `error`, `rejected`, `limited` or `not sent`).
   Exit 0 when every planned message was delivered or none was planned, 3 otherwise, 2 when refused.
 
@@ -74,8 +73,8 @@ address. It does nothing unless the repository variable `DISCORD_ENABLED` is `tr
   event now in the feed as seen, so the history is never posted.
 - The webhook secret `DISCORD_WEBHOOK_URL` is an environment value of the one step that sends. That step has no
   repository token; the step that pushes the state has the token and no secret.
-- A run that cannot deliver every message still pushes the state (so the failure counts persist) and then fails, so
-  it shows red; the next refresh tries again. A rejected or missing webhook refuses before anything is sent and
-  leaves the state as it was. If the state push fails after messages were sent, the next run may send them again.
-- Turning it on is two settings by the maintainer: create the secret, then set the variable. Setting the variable
-  alone only records the baseline. A removed variable stops the workflow; the `feed-discord` branch keeps the state.
+- A missing or malformed webhook URL makes the CLI exit 2 before sending or writing state. An HTTP 401, 403 or
+  404 after a POST is a partial delivery (exit 3). On exit 3, the workflow pushes any state changes before failing.
+  If the state push fails after messages were sent, the next run may send them again.
+- To turn it on, create the secret and set the variable. A run with no messages can update the state without the
+  secret. Removing the variable stops the job. The `feed-discord` branch keeps the state.

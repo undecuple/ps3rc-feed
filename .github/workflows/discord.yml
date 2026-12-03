@@ -9,8 +9,9 @@ name: discord
 # that has no repository token, and the step that pushes has the token and no secret.
 #
 # The first run (no feed-discord branch) is a baseline: it posts nothing and needs no webhook, it only records
-# every event now in the feed as seen, so the history is never posted. A run that cannot deliver every message
-# pushes the state (failure counts persist) and then fails, so it shows red. Delivery is at least once.
+# every event now in the feed as seen, so the history is never posted. Exit 2 stops before the push step.
+# On exit 3, the workflow pushes any state changes before failing the job. Delivery is best effort.
+# A POST that Discord accepts without the sender seeing the response can be sent again.
 
 on:
   workflow_run:

@@ -7,7 +7,7 @@ Python 3.14 standard library only for the collector; Node 20 or newer (no depend
 
 ```mermaid
 flowchart TB
-  subgraph net["Network - the only code that opens a connection"]
+  subgraph net["Collector network code"]
     github["collector/github.py<br/>HTTPS GET to api.github.com"]
     dsend["collector/discord_send.py<br/>HTTPS POST to one webhook"]
   end
@@ -37,13 +37,13 @@ flowchart TB
   collect --> schema
   events --> store & forks & games & text & model
   export --> catalog
-  discord --> dsend
+  cli --> dsend
   export -. feed.json .-> terminal
   export -. feed.json .-> render
   app --> terminal
 ```
 
-Rules the layers keep: only `github.py` and `discord_send.py` open connections, and repository text is untrusted, so it
+In the Python collector, only `github.py` and `discord_send.py` open connections. Repository text is untrusted, so it
 passes `text.escape_text` before it reaches a renderer-facing field. The Python tests block sockets at import
 (`tests/helpers.py`), and a test checks that `discord.py` has no network or clock code.
 
@@ -51,10 +51,11 @@ passes `text.escape_text` before it reaches a renderer-facing field. The Python 
 
 ```mermaid
 flowchart LR
-  cfg["config/sources.json<br/>config/games.json"] --> collect
+  cfg["config/sources.json"] --> collect
   api["(GitHub API)"] --> collect["collect --live"]
   collect --> run["run file<br/>data/run-*.json"]
-  prev["state.json<br/>feed-state branch"] --> export
+  prev["state.json<br/>feed-state branch"] --> collect & export
+  aliases["config/games.json"] --> export
   run --> export["export<br/>apply run -> events"]
   export --> state2["state.json"]
   export --> feed["feed.json<br/>manifest.json"]
@@ -68,8 +69,9 @@ flowchart LR
 2. `export` loads the saved state (or starts empty: the first run is a baseline and emits no events), applies the run
    through `schema.validate_run` and `events.apply_run`, builds the catalog and writes `feed.json`, `manifest.json`
    and the new state.
-3. The workflow checks the output before anything is published, then three jobs run: publish the state to the
-   `feed-state` branch, append to the `feed-history` branch (`history`), and deploy the site with the feed overlay.
+3. The workflow checks the output before anything is published. `publish-state` saves the state to `feed-state`,
+   and `publish-history` updates `feed-history` independently. Deployment requires `collect` and `publish-state`
+   to succeed and skips the first refresh.
 4. The deploy step renders `static.html` and `feed.atom` from the feed (`site/tools/render_*.js`).
 
 ## Control flow of the workflows
@@ -80,18 +82,20 @@ flowchart TB
   subgraph refresh["refresh.yml - runs only when REFRESH_ENABLED is true"]
     c["collect"] --> ps["publish-state"]
     c --> ph["publish-history"]
-    c --> d["deploy"]
+    c --> d["deploy<br/>skips the first refresh"]
+    ps --> d
   end
   refresh -- completed --> disc["discord.yml<br/>not enabled"]
-  push["push to main"] --> pages["pages.yml<br/>test + deploy site"]
-  pr["push / pull request"] --> tests["tests.yml<br/>unittest"]
+  push["push to main (path-filtered)"] --> pages["pages.yml<br/>test + deploy site"]
+  manual["manual dispatch"] --> pages
+  pr["push to main / pull request"] --> tests["tests.yml<br/>unittest + node --test"]
 ```
 
 ## Entry points
 
 | Entry | Where | What it does |
 |---|---|---|
-| `python3 -m collector <cmd>` | `collector/__main__.py` to `cli.main` | `dry-run`, `collect`, `export`, `history`, `games`, `discord` (see `collector/cli.py` docstring) |
+| `python3 -m collector <cmd>` | `collector/__main__.py` to `cli.main` | `dry-run`, `collect`, `export`, `history`, `games`, `discord` (see `python3 -m collector --help`) |
 | Page | `site/index.html` loads `app.js`, `terminal.js` | the terminal-style views |
 | Static list | `node site/tools/render_static.js <feed> <out>` | one HTML file, no script |
 | Atom feed | `node site/tools/render_atom.js <feed> <out>` | newest 100 discovered/release events |
@@ -125,8 +129,9 @@ flowchart TB
 | Browser check | `sh site/tools/browser_check.sh` | needs Chromium; not run in CI |
 | Dry run, no writes | `python3 -m collector dry-run tests/fixtures/<file>` | |
 
-CI: `tests.yml` runs the Python tests on every push to main and every pull request; `pages.yml` runs the site tests before
-it deploys. There is no build step for the site.
+`tests.yml` runs the Python tests and `node --test` in separate jobs on pushes to `main` and pull requests.
+`pages.yml` runs the site tests before it deploys. Deployment copies the interactive assets directly and generates
+`static.html` and `feed.atom`.
 
 ## Where to change what
 
