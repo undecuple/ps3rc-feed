@@ -88,5 +88,20 @@ def get_observation(state, repository_id):
     return state["repositories"].get(str(repository_id))
 
 
+def can_reuse_commits_and_readme(obs, pushed_at, default_branch):
+    """Whether a prior observation can supply commits and readme: same push time and same default branch."""
+    return (
+        obs is not None
+        and pushed_at is not None
+        and default_branch is not None
+        and obs.get("pushed_at") == pushed_at
+        and obs["default_branch"] == default_branch
+        and obs["commits_baseline_done"]
+        and obs["fetch_state"] == "ok"
+        and obs["collection_state"] == "ok"
+        and not obs["partial"]
+    )
+
+
 def put_observation(state, obs):
     state["repositories"][str(obs["repository_id"])] = obs

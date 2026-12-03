@@ -3,7 +3,7 @@
   dry-run <fixture paths...>        apply run files under tests/fixtures; print events, catalog, status; write nothing
   collect --config PATH             print the request plan; with --recorded FIXTURE drive the collector offline
   collect --config PATH --live ...  read-only GET requests to api.github.com; writes one run file under data/
-                                    (--previous-state sets the fetch order from a state saved by export)
+                                    (--previous-state sets the fetch order and allows reuse of commits and readme)
   export --runs FILE... --out-dir D apply run files under data/; write the site's feed.json and manifest.json to D
                                     (--state-in / --state-out carry the store from one export to the next)
   history --feed F --history-dir D  append a feed.json to the history directory D, both under data/ (docs/history.md)
@@ -188,7 +188,8 @@ def build_parser():
     col.add_argument(
         "--previous-state",
         help="state saved by export --state-out (.json under data/): candidates never attempted come first (newest id first), "
-        "then known ones by oldest last attempt; without it, newest id first. Roots and include entries always come first",
+        "then known ones by oldest last attempt; without it, newest id first. Roots and include entries always come first. "
+        "Allows reuse of commits and readme for unchanged repositories",
     )
     exp = sub.add_parser("export", help="apply run files under data/ and write the site feed (feed.json, manifest.json); no network")
     exp.add_argument("--runs", nargs="+", required=True, help="run files (.json) under data/; applied in run_at order")
@@ -921,14 +922,13 @@ def run_collect(args):
     keeps the gap visible in the run file.
 
     --previous-state names the state the export keeps (export --state-out).
-    Only its repositories' last_attempted_refresh_at values are used, to put
-    the candidates in fetch order (collect.fetch_order): never attempted
-    first, newest id first, then the oldest attempt first, so the cut made by
-    max_repositories rotates instead of always leaving out the same ids. The
-    state is read, never written; it must be a valid state under data/ (a
-    missing or unusable file is refused, exit 2 or 1, before any request),
-    and --out must not name it. Without the flag every candidate counts as
-    never attempted.
+    Its last_attempted_refresh_at values put the candidates in fetch order
+    (collect.fetch_order): never attempted first, newest id first, then the
+    oldest attempt first, so the cut made by max_repositories rotates.
+    The observations also let collect skip commits and readme for unchanged
+    repositories. The state must be a valid file under data/ and must
+    differ from --out. A missing or unusable file is refused (exit 2 or 1)
+    before any request. Without the flag every candidate counts as never attempted.
     """
     config = collect.load_config(args.config)
     run_at = args.run_at or _now_utc()
@@ -941,12 +941,11 @@ def run_collect(args):
     if previous_path is not None and args.live and args.out:
         if os.path.realpath(resolve_out_path(args.out, overwrite=True)) == previous_path:
             raise RefusedInput("refused: --out would replace the --previous-state file")
-    last_attempted = None
+    previous = None
     previous_summary = None
     if previous_path is not None:
         previous = load_export_state(previous_path, flag="--previous-state")
-        last_attempted = collect.last_attempted_from_state(previous)
-        previous_summary = {"known_repositories": len(last_attempted), "last_run_at": previous["last_run_at"]}
+        previous_summary = {"known_repositories": len(previous["repositories"]), "last_run_at": previous["last_run_at"]}
 
     if not args.live:
         if args.out:
@@ -957,7 +956,7 @@ def run_collect(args):
                 raise RefusedInput("refused: --recorded must name a regular file under tests/fixtures")
             transport = github.RecordedTransport.from_file(recorded_path)
             client = github.Client(transport, max_requests=config["max_requests"], page_caps=config["page_caps"])
-            collect.collect(client, config, run_at, last_attempted)
+            collect.collect(client, config, run_at, previous_state=previous)
             payload = {"plan": client.log}
         else:
             payload = {"plan": collect.plan_requests(config, authenticated=not args.anonymous)}
@@ -994,7 +993,7 @@ def run_collect(args):
         sys.stderr.write("note: %d code search queries are skipped without a token; the run will be incomplete.\n" % _code_queries(config))
     transport = github.LiveTransport()
     client = github.Client(transport, token=token, max_requests=max_requests, page_caps=config["page_caps"])
-    run, report = collect.collect(client, config, run_at, last_attempted)
+    run, report = collect.collect(client, config, run_at, previous_state=previous)
     write_run_file(run, out_path, overwrite=args.overwrite)
     summary = {
         "written": os.path.relpath(out_path, REPO_ROOT),
@@ -1008,6 +1007,7 @@ def run_collect(args):
         "errors": report["errors"],
         "dropped_items": report["dropped_items"],
         "skipped_searches": report["skipped_searches"],
+        "unchanged_skipped": report["unchanged_skipped"],
         "code_search_limited": report["code_search_limited"],
         "client": report["client"],
     }
