@@ -12,9 +12,9 @@ small.
 
 ## What fits
 
-- A new search term, include entry or game alias in `config/sources.json` or `config/games.json`. The steps for
-  reviewing such a change are in the [README](README.md#reviewing-a-change-to-configsourcesjson). A game alias must
-  be a name or phrase a project really uses for that game.
+- A new search term or include entry in `config/sources.json`. Follow the [sources config review steps](README.md#reviewing-a-change-to-configsourcesjson).
+- A new game alias in `config/games.json`. Use a name or phrase a project really uses for that game and follow the
+  [Game aliases review steps](README.md#game-aliases).
 - A fix to the collector, the exporter or the site, with a test that fails before the fix and passes after it.
 - A fix to the documentation.
 

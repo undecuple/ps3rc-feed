@@ -44,8 +44,8 @@ otherwise the data is published by hand. The page shows its own collection time.
 - One refresh makes at most 800 requests. A busy refresh may not reach every repository, and the page says when a
   collection is incomplete.
 - Game names, toolkits and descriptions are guesses from public text. Some are wrong.
-- A repository that GitHub no longer returns for three refreshes in a row is marked removed. The cause is unknown:
-  it may be deleted, made private or renamed.
+- A repository is marked removed after at least three consecutive failed fetches if the latest returned 404 or 410.
+  It may have been deleted, made private or renamed.
 - GitHub can stop a scheduled job in a public repository after 60 days without repository activity. Whether the
   job's own commits to the data branches count is not documented. If the page stops updating, the maintainer
   can re-enable the job in the Actions tab.
@@ -63,7 +63,9 @@ report in a public issue; see [SECURITY.md](SECURITY.md).
 ## What exists
 
 - **Live page** in `site/`: a feed, a catalog table, a fork view, a recent view and a games view, with filters, search, sorting by clicking a column
-  heading, a stars column, and headings that stay visible while scrolling. Forks with no stars and no recent commits are hidden until you search or switch them on. Details are in `site/README.md`.
+  heading, a stars column, and headings that stay visible while scrolling. Forks with no stars are hidden by default
+  if they have no recent commits or are zero commits ahead of their parent. Search or switch them on to see them.
+  Details are in `site/README.md`.
   If the page misses a repository, a reviewed change to the config adds a search term or an include entry, and a later collection picks it up.
 - **Collector** in `collector/`: a Python standard-library program, developed and tested on Python 3.14. It makes
   read-only GET requests to `api.github.com` with a hard request budget and stops on rate limits.
@@ -74,8 +76,8 @@ report in a public issue; see [SECURITY.md](SECURITY.md).
 - **Export:** `export` turns run files into the `feed.json` and `manifest.json` the page reads, and can keep its state
   between runs. See [docs/export.md](docs/export.md).
 - **Code map:** layers, data flow, entry points and the test map are in [docs/architecture.md](docs/architecture.md).
-- **History:** `history` appends each published feed to the `feed-history` branch. See [docs/history.md](docs/history.md).
-- **Discord:** `discord` prints which Discord messages a feed would produce; `discord --send` posts them to the webhook in `DISCORD_WEBHOOK_URL`. `.github/workflows/discord.yml` runs it after each refresh, only when the repository variable `DISCORD_ENABLED` is `true`. See [docs/discord.md](docs/discord.md).
+- **History:** the `feed-history` branch records events from successful history jobs and manual imports. See [docs/history.md](docs/history.md).
+- **Discord:** `discord` prints which Discord messages a feed would produce; `discord --send` posts them to the webhook in `DISCORD_WEBHOOK_URL`. `.github/workflows/discord.yml` runs it after a successful refresh on `main` when the repository variable `DISCORD_ENABLED` is `true`. See [docs/discord.md](docs/discord.md).
 - **Atom feed:** the deployed site serves `feed.atom` with the newest new repositories and releases. See [site/README.md](site/README.md).
 - **Tests:** offline unit tests in `tests/` run in CI. They block network access.
 
@@ -92,16 +94,16 @@ Nothing posts to Discord until the maintainer creates the `DISCORD_WEBHOOK_URL` 
 
     # live, read-only GET requests to api.github.com
     GITHUB_TOKEN=... python3 -B -m collector collect --config <your config> --live \
-        --max-requests 300 --out data/run.json
+        --max-requests 300 --out data/run-001.json
 
-    # the same, with the fetch order taken from the state the export keeps (see "Fetch order")
+    # site feed and saved state from the first run, no network
+    python3 -B -m collector export --runs data/run-001.json --out-dir data/site --state-out data/state.json
+
+    # next time, take the fetch order from the saved state (see "Fetch order")
     GITHUB_TOKEN=... python3 -B -m collector collect --config <your config> --live \
-        --max-requests 300 --out data/run-003.json --previous-state data/state.json
+        --max-requests 300 --out data/run-002.json --previous-state data/state.json
 
-    # site feed from run files, no network
-    python3 -B -m collector export --runs data/run-001.json --out-dir data/site
-
-    # next time: apply one new run on top of the saved state
+    # apply the new run on top of the saved state
     python3 -B -m collector export --runs data/run-002.json --out-dir data/site --overwrite \
         --state-in data/state.json --state-out data/state.json --stale-after-minutes 1500
 
@@ -151,8 +153,9 @@ never values from the file.
   left out of the plan (it says how many in `skipped_code_queries`) and not asked, and the run is incomplete (the
   search entry says `"skipped": "no_token"`, the report counts `skipped_searches`). Code search has its own rate limit
   (about 10 requests a minute), separate from the search limit, so either running out leaves the other kind going.
-  A secondary limit on code search (a 403 or 429 with `retry-after`, or a 429 while requests are left) ends code
-  search only, after up to two retries of the same request (three attempts in all). Before the first retry the
+  On code search, a 403 with `retry-after` or a 429 can be retried up to twice (three attempts in all) if GitHub
+  does not report zero requests left in the rate-limit bucket. If the limit persists, only code search stops.
+  A 403 or 429 with `retry-after` and zero requests left in the bucket stops the run. Before the first retry the
   collector waits `retry-after` seconds, or 5 seconds when the answer has none; before the second it waits the larger
   of the new `retry-after` and twice the first wait, plus up to 1 second of random jitter. No single wait is longer
   than 30 seconds: a `retry-after` above 30 is not waited for, and the code search gives up at once. All code search
@@ -160,11 +163,11 @@ never values from the file.
   the request budget and is logged like any other request, and when the budget is spent nothing is waited for. When
   the collector gives up, it marks that code search and the later ones incomplete and goes on with the repository
   searches and fetches. A secondary limit anywhere else still stops the run.
-  Repository search items carry no README text: a query with `in:readme` cannot use `require_any` and stays a plain
-  string.
+  Use a plain string for an `in:readme` query that relies on README text. `require_any` checks only the repository
+  name and description.
 - `roots`: `{"repository_id", "full_name"}` repositories whose fork network is walked.
 - `include`: `{"repository_id", "full_name"}` repositories fetched even when no search or fork walk returns them.
-  They cost the same four requests as any candidate (metadata by id, commits, releases, readme) and no lookup.
+  They use the same requests as other candidates (metadata by id, commits, releases, README), with no extra lookup.
 - `deny`: `{"repositories": ["owner/name", ...], "owners": ["login", ...]}`, matched case-insensitively against the
   name the listing gave, before anything is fetched. Denied ids are left out of the run's listings and counted in
   `collection_report.denied`. Roots and included repositories cannot be denied (the config is refused).
@@ -172,8 +175,9 @@ never values from the file.
   repository found before it was denied leaves the page and the next history append; the history archive keeps the
   lines already written.
 - `max_requests`, `max_repositories`, `commit_window_days`, `readme_bytes`, `page_caps` (`search`, `code` (1 to 3,
-  default 1), `forks`, `commits` pages per listing): the budget. A repository costs about four requests; candidates are
-  fetched in the fetch order below and those past `max_repositories` are reported as not fetched.
+  default 1), `forks`, `commits` pages per listing): the budget. Each repository can take three requests for metadata,
+  releases and the README, plus up to `page_caps.commits` commit pages. Candidates past `max_repositories` are reported
+  as not fetched.
 
 ### Fetch order
 
@@ -191,7 +195,7 @@ the `--state-in` path rules; a missing or unusable file is refused before any re
 is not a valid state), and `--out` may not name it. Without the flag every candidate counts as new, so the order is
 roots and `include`, then newest id first, and the same repositories are left out every run. The request plan, the
 `--recorded` plan and the live summary carry `previous_state` (`known_repositories`, `last_run_at`) when the flag
-is given. A daily job runs `collect --previous-state data/state.json`, then `export --state-in data/state.json
+is given. The refresh job runs `collect --previous-state data/state.json`, then `export --state-in data/state.json
 --state-out data/state.json --overwrite` with the new run.
 
 A repository left out is simply absent from the run: the run is partial (`complete` false, `not_fetched` counts
@@ -208,13 +212,15 @@ incomplete commits listing (a page cap, dropped items) still does.
 1. Run `python3 -B -m collector collect --config config/sources.json` (no network): the config must load, and the
    plan lists one search per query (`/search/code` for a code query), one forks walk per root and one metadata
    request per root and include entry.
-2. Check the budget: `max_requests` stays under the token's hourly limit with margin (the job's built-in token
-   allows 1000 requests an hour, search 30 a minute, code search 10 a minute), and repository searches x
-   `page_caps.search` + code searches x `page_caps.code` + roots x `page_caps.forks` + 4 x `max_repositories` fits in
-   `max_requests`. The committed config has no code query: code search answered 429 on every run with the built-in token, so it stays an option for other configs, not a source here.
-   The fetch order changes which candidates are fetched, not how many, and `--previous-state` costs no request.
-   With 190 places, two runs reach every candidate while there are at most 380 (fewer by the roots and `include`
-   entries, which take a place in every run).
+2. Keep `max_requests` under the token's hourly limit with margin (the job's built-in token allows 1000 requests an
+   hour, search 30 a minute, code search 10 a minute). For discovery, count up to `page_caps.search` requests per
+   repository query, `page_caps.code` x 3 per code query (including two retries per page), and `page_caps.forks` per
+   root. Add `max_repositories` x (3 + `page_caps.commits`) for fetches.
+   The committed config has no code queries. Its worst case is 6 searches x 3 + 1 root x 10 + 190 x (3 + 3) =
+   1,168 requests, above its 800-request cap, so a busy run stops on the budget before it fills every slot.
+   `--previous-state` costs no requests. If the candidates stay the same, the second run uses the first run's state,
+   and both runs fill all 190 fetch slots, two runs can reach up to 380 candidates minus the roots
+   and `include` entries, which take a slot in both runs.
 3. For a new or changed `require_any`, list which repositories of a recent run file the terms keep and which they
    drop, and say why for every borderline case. Terms describe the game; repository names are not terms.
 4. Update the expectations in `tests/test_sources_config.py` in the same change, and run the tests.
@@ -227,10 +233,13 @@ name (split on `-`, `_`, `.`, camelCase and between letters and digits), then th
 the first of these with a match wins, and the longest alias wins inside one of them, so "gow" never matches "gowild"
 and "infamous 2" wins over "infamous". A name pattern must match the whole repository name, `*` standing for one word.
 A match on the name or description has confidence `strong`, on the README title `medium`, and the feed records the
-alias that matched (`matched_alias`). A fork without a match of its own takes its parent's match. A repository that
-matches nothing keeps its first README heading as an unreviewed name with confidence `low`, which the page may hide.
-Changing a repository's label through this list does not create events: `game_association_changed` is reported only
-when the game key changes between two runs that both used the list.
+alias that matched (`matched_alias`). For a fork, its own name or description match comes first, then the nearest
+tracked ancestor's reviewed match, then its own README match or eligible heading. If none applies, it can inherit
+an unreviewed name from a tracked ancestor. With no tracked parent chain, a copied root heading can also lead to
+inheritance. An eligible first README heading can supply an unreviewed name with confidence `low`, which the page may
+hide. Generic headings and headings that restate the repository name are skipped as fallbacks.
+An alias-list edit that moves an existing match to a different key can emit `game_association_changed` when both
+runs used the list. A title change for the same key is silent.
 
 To add a game, open a pull request that adds one entry: aliases that name only this game, written as they appear in
 repository names or descriptions, and a name pattern for a name too short to be a safe alias. The loader refuses
@@ -287,19 +296,19 @@ incomplete and the rest of the run is published.
 
 The first run finds no `feed-state` branch. It then starts from an empty state, so its feed is a baseline with no
 events. It pushes `feed-state` but does not deploy. After the first run, review `feed.json` on the `feed-state`
-branch, then deploy it by starting the `pages` workflow by hand (Actions tab, `pages`, Run workflow); that workflow
-serves the `feed-state` feed when it passes the same checks. A push to `main` deploys the page with the feed from `feed-state` when that feed matches its manifest, and
-with the committed `site/data/` otherwise.
+branch, then deploy it by starting the `pages` workflow by hand (Actions tab, `pages`, Run workflow). It also
+runs on pushes to `main` that change `site/**`, `.github/workflows/pages.yml` or `.github/scripts/overlay_feed.py`.
+It uses the `feed-state` feed when it passes all overlay checks and uses the committed `site/data/` otherwise.
 
 ---
 
 ## History
 
-The `feed-history` branch keeps every event the feed has shown. It also keeps each change of a repository's name,
-stars, commits in the last 30 days, category, archived and fork flags, and last commit time. It has one file per
-month. History is written only when the scheduled refresh runs. The `history` command adds a feed to it, and the
-refresh job pushes the result with normal commits. The format, the size limits and the rotation rules are in
-[docs/history.md](docs/history.md).
+The `feed-history` branch keeps events from successful history jobs and manual imports. It also keeps each change
+of a repository's name, stars, commits in the last 30 days, category, archived and fork flags, and last commit time.
+Events and snapshots use separate monthly files under `events/` and `snapshots/`. The history job can run on a
+scheduled or manually started refresh. It uses the `history` command and pushes the result with normal commits.
+The format, the size limits and the rotation rules are in [docs/history.md](docs/history.md).
 
 ---
 
