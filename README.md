@@ -49,6 +49,8 @@ otherwise the data is published by hand. The page shows its own collection time.
 - GitHub can stop a scheduled job in a public repository after 60 days without repository activity. Whether the
   job's own commits to the data branches count is not documented. If the page stops updating, the maintainer
   can re-enable the job in the Actions tab.
+- A `freshness` workflow fails when the published manifest is more than 48 hours old, so GitHub's failed-run
+  notice reaches the maintainer when refreshes stop.
 - It collects public GitHub metadata only. It does not check licences, builds or whether a project works.
 
 ## Corrections, removals and security
