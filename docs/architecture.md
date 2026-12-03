@@ -55,6 +55,7 @@ flowchart LR
   api["(GitHub API)"] --> collect["collect --live"]
   collect --> run["run file<br/>data/run-*.json"]
   prev["state.json<br/>feed-state branch"] --> export
+  prev --> collect
   run --> export["export<br/>apply run -> events"]
   export --> state2["state.json"]
   export --> feed["feed.json<br/>manifest.json"]
@@ -65,9 +66,14 @@ flowchart LR
 ```
 
 1. `collect` (cli) runs the configured searches and fork walks within a request budget and writes one run file.
+   With `--previous-state`, it uses the saved observations for fetch order and skips commits and README requests
+   when `pushed_at` matches a known value, the commits baseline is done, and the last repository refresh was ok.
+   Metadata and releases are still requested for these repositories. The run records `unchanged_since_previous`
+   for each skip and `collection_report.unchanged_skipped` counts them.
 2. `export` loads the saved state (or starts empty: the first run is a baseline and emits no events), applies the run
    through `schema.validate_run` and `events.apply_run`, builds the catalog and writes `feed.json`, `manifest.json`
-   and the new state.
+   and the new state. Runs with skips need matching observations, either from `--state-in` or from earlier runs
+   in the same replay. Skips carry forward the previous commits and README excerpt.
 3. The workflow checks the output before anything is published, then three jobs run: publish the state to the
    `feed-state` branch, append to the `feed-history` branch (`history`), and deploy the site with the feed overlay.
 4. The deploy step renders `static.html` and `feed.atom` from the feed (`site/tools/render_*.js`).
