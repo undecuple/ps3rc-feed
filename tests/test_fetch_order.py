@@ -7,6 +7,7 @@ newest id first; then known candidates, oldest last attempt first. The
 socket.
 """
 
+import copy
 import io
 import json
 import os
@@ -16,7 +17,7 @@ import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 
 from helpers import CollectorTestCase
-from test_github import SENTINEL, api_commit, api_repo, make_client, ok, search_url
+from test_github import SENTINEL, api_commit, api_release, api_repo, make_client, ok, search_url
 
 RUN_1 = "2026-11-05T00:00:00Z"
 RUN_2 = "2026-11-06T00:00:00Z"
@@ -291,3 +292,197 @@ class PreviousStateFlag(CollectorTestCase):
         self.assertNotIn(SENTINEL, out + err)
         with open(state_path, "rb") as fh:
             self.assertEqual(fh.read(), before)
+
+
+class UnchangedRepositories(CollectorTestCase):
+    CONFIG = {"queries": [], "roots": [ROOT]}
+    PUSHED_AT = "2026-11-04T00:00:00Z"
+    FULL_REQUESTS = ["/repos/good-org/root/forks", "/repositories/20", "/repos/good-org/root/commits", "/repos/good-org/root/releases", "/repos/good-org/root/readme"]
+    SKIP_REQUESTS = ["/repos/good-org/root/forks", "/repositories/20", "/repos/good-org/root/releases"]
+
+    def _routes(self, run_at):
+        table = fetch_routes(20, ROOT["full_name"], run_at)
+        table["GET /repositories/20"]["body"]["pushed_at"] = self.PUSHED_AT
+        table["GET /repos/good-org/root/forks?page=1&per_page=100"] = ok([])
+        return table
+
+    def _collect(self, table, run_at=RUN_2, previous_state=None):
+        from collector import collect
+
+        client, _ = make_client(table)
+        run, report = collect.collect(client, self.CONFIG, run_at, previous_state=previous_state)
+        return run, report, [request["path"] for request in client.log]
+
+    def _baseline(self):
+        from collector import events, store
+
+        run, _, _ = self._collect(self._routes(RUN_1), RUN_1)
+        state = store.empty_state()
+        events.apply_run(state, run)
+        return state
+
+    def test_eligible_skip_preserves_commits_and_readme_and_records_a_new_release(self):
+        from collector import events
+
+        state = self._baseline()
+        before = state["repositories"]["20"]
+        self.assertEqual(before["pushed_at"], self.PUSHED_AT)
+        self.assertTrue(before["observed_commits"])
+        self.assertEqual(before["readme_excerpt"], "# Fictional\n")
+        table = self._routes(RUN_2)
+        table["GET /repos/good-org/root/releases?per_page=30"] = ok([api_release(123, "v2", published=RUN_2)])
+
+        run, report, paths = self._collect(table, previous_state=state)
+        self.assertEqual(paths, self.SKIP_REQUESTS)
+        repo = run["repositories"][0]
+        self.assertIs(repo["unchanged_since_previous"], True)
+        self.assertEqual(repo["pushed_at"], self.PUSHED_AT)
+        for field in ("commits", "commits_complete", "readme_excerpt"):
+            self.assertIsNone(repo[field])
+        self.assertEqual(report["unchanged_skipped"], 1)
+        self.assertEqual(run["collection_report"]["unchanged_skipped"], 1)
+        self.assertEqual(run["collection_report"]["requests_made"], len(self.SKIP_REQUESTS))
+        self.assertIs(run["collection_report"]["complete"], True)
+
+        emitted = events.apply_run(state, run)
+        self.assertEqual([event["type"] for event in emitted], ["release_published"])
+        after = state["repositories"]["20"]
+        for field in ("observed_commits", "tip_sha", "tip_committed_at", "commits_complete", "readme_excerpt", "pushed_at"):
+            self.assertEqual(after[field], before[field], field)
+        self.assertEqual((after["collection_state"], after["last_successful_refresh_at"], after["last_attempted_refresh_at"]), ("ok", RUN_2, RUN_2))
+        self.assertIs(after["partial"], False)
+        self.assertIs(after["stale"], False)
+
+    def test_each_missing_skip_condition_fetches_every_endpoint(self):
+        from collector import store
+
+        good = self._baseline()
+
+        def previous_with(**updates):
+            return dict(good, repositories={"20": dict(good["repositories"]["20"], **updates)})
+
+        for label, state, metadata in (
+            ("no state", None, {"pushed_at": self.PUSHED_AT}),
+            ("no observation", store.empty_state(), {"pushed_at": self.PUSHED_AT}),
+            ("previous timestamp unknown", previous_with(pushed_at=None), {"pushed_at": self.PUSHED_AT}),
+            ("current timestamp missing", good, {}),
+            ("timestamp changed", good, {"pushed_at": RUN_2}),
+            ("baseline missing", previous_with(commits_baseline_done=False), {"pushed_at": self.PUSHED_AT}),
+            ("default branch changed", previous_with(default_branch="old-default"), {"pushed_at": self.PUSHED_AT}),
+            ("partial refresh", previous_with(collection_state="partial", partial=True), {"pushed_at": self.PUSHED_AT}),
+            ("failed refresh", previous_with(fetch_state="failed", collection_state="failing", stale=True), {"pushed_at": self.PUSHED_AT}),
+        ):
+            with self.subTest(label=label):
+                table = self._routes(RUN_2)
+                body = table["GET /repositories/20"]["body"]
+                del body["pushed_at"]
+                body.update(metadata)
+                run, report, paths = self._collect(table, previous_state=state)
+                self.assertEqual(paths, self.FULL_REQUESTS)
+                self.assertNotIn("unchanged_since_previous", run["repositories"][0])
+                self.assertEqual((report["unchanged_skipped"], run["collection_report"]["unchanged_skipped"]), (0, 0))
+
+    def test_old_run_and_state_without_pushed_at_are_usable(self):
+        from collector import events, schema, store
+
+        run, _, _ = self._collect(self._routes(RUN_1), RUN_1)
+        del run["repositories"][0]["pushed_at"]
+        del run["collection_report"]["unchanged_skipped"]
+        self.assertNotIn("pushed_at", schema.validate_run(run)["repositories"][0])
+        state = store.empty_state()
+        events.apply_run(state, run)
+        del state["repositories"]["20"]["pushed_at"]
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "state.json")
+            store.save_state(state, path)
+            loaded = store.load_state(path)
+        self.assertEqual(loaded, state)
+        _, _, paths = self._collect(self._routes(RUN_2), previous_state=loaded)
+        self.assertEqual(paths, self.FULL_REQUESTS)
+
+    def test_unknown_push_timestamp_clears_the_previous_value(self):
+        from collector import events
+
+        state = self._baseline()
+        table = self._routes(RUN_2)
+        table["GET /repositories/20"]["body"]["pushed_at"] = None
+        run, _, paths = self._collect(table, previous_state=state)
+        self.assertEqual(paths, self.FULL_REQUESTS)
+        events.apply_run(state, run)
+        self.assertIsNone(state["repositories"]["20"].get("pushed_at"))
+        _, _, paths = self._collect(self._routes(RUN_3), RUN_3, state)
+        self.assertEqual(paths, self.FULL_REQUESTS)
+
+    def test_pushed_at_is_validated_at_all_three_boundaries(self):
+        from collector import schema
+
+        run, _, _ = self._collect(self._routes(RUN_1), RUN_1)
+        state = self._baseline()
+        for bad in (True, "2026-02-30T01:02:03Z", "2026-11-05T01:02:03+00:00"):
+            with self.subTest(bad=bad):
+                table = self._routes(RUN_2)
+                table["GET /repositories/20"]["body"]["pushed_at"] = bad
+                failed, report, _ = self._collect(table, previous_state=state)
+                self.assertEqual(failed["repositories"][0]["fetch_state"], "failed")
+                self.assertEqual(report["errors"], [{"path": "/repositories/20", "reason": "shape"}])
+                invalid_run = dict(run, repositories=[dict(run["repositories"][0], pushed_at=bad)])
+                invalid_state = dict(state, repositories={"20": dict(state["repositories"]["20"], pushed_at=bad)})
+                with self.assertRaisesRegex(schema.SchemaError, "pushed_at"):
+                    schema.validate_run(invalid_run)
+                with self.assertRaisesRegex(schema.SchemaError, "pushed_at"):
+                    schema.validate_state(invalid_state)
+
+    def test_skip_marker_rejects_ambiguous_data_and_requires_prior_state(self):
+        from collector import events, schema, store
+
+        run, _, _ = self._collect(self._routes(RUN_2), previous_state=self._baseline())
+        for field, bad in (("unchanged_since_previous", 1), ("pushed_at", None), ("commits", []), ("commits_complete", True), ("readme_excerpt", ""), ("fetch_state", "failed")):
+            with self.subTest(field=field):
+                invalid = copy.deepcopy(run)
+                invalid["repositories"][0][field] = bad
+                with self.assertRaisesRegex(schema.SchemaError, "unchanged_since_previous"):
+                    schema.validate_run(invalid)
+        for bad in (-1, True, schema.MAX_REPOSITORIES + 1):
+            invalid = copy.deepcopy(run)
+            invalid["collection_report"]["unchanged_skipped"] = bad
+            with self.assertRaisesRegex(schema.SchemaError, "unchanged_skipped"):
+                schema.validate_run(invalid)
+        state = store.empty_state()
+        with self.assertRaisesRegex(schema.SchemaError, "matching prior observation"):
+            events.apply_run(state, run)
+        self.assertEqual(state, store.empty_state())
+
+    def test_release_failure_is_still_partial_and_retried(self):
+        from collector import events
+
+        state = self._baseline()
+        table = self._routes(RUN_2)
+        table["GET /repos/good-org/root/releases?per_page=30"] = {"status": 500, "body": {}}
+        run, _, paths = self._collect(table, previous_state=state)
+        self.assertEqual(paths, self.SKIP_REQUESTS)
+        self.assertIs(run["collection_report"]["complete"], False)
+        self.assertEqual(events.apply_run(state, run), [])
+        self.assertIs(state["repositories"]["20"]["partial"], True)
+        _, _, paths = self._collect(self._routes(RUN_3), RUN_3, state)
+        self.assertEqual(paths, self.FULL_REQUESTS)
+
+    def test_live_cli_uses_saved_observation_and_prints_skip_count(self):
+        from collector import github, schema, store
+
+        with tempfile.TemporaryDirectory() as folder:
+            config = os.path.join(folder, "config.json")
+            with open(config, "w", encoding="utf-8") as fh:
+                json.dump(self.CONFIG, fh)
+            os.mkdir(os.path.join(folder, "data"))
+            store.save_state(self._baseline(), os.path.join(folder, "data", "state.json"))
+            transport = github.RecordedTransport(self._routes(RUN_2))
+            with unittest.mock.patch.object(github, "LiveTransport", return_value=transport):
+                code, out, err = _run_cli(
+                    ["collect", "--config", config, "--live", "--max-requests", "3", "--out", "data/run.json", "--previous-state", "data/state.json", "--run-at", RUN_2],
+                    folder,
+                    env={"GITHUB_TOKEN": SENTINEL},
+                )
+            self.assertEqual(code, 0, err)
+            run = schema.load_run_file(os.path.join(folder, "data", "run.json"))
+            self.assertEqual(run["collection_report"]["unchanged_skipped"], 1)
+            self.assertEqual(json.loads(out)["unchanged_skipped"], 1)

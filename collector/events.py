@@ -23,6 +23,8 @@ plan and the review findings):
   Two repositories receiving the same new SHA in one run both get
   commits_observed with `shared_in_run_count`; types never depend on the
   order repositories are processed in.
+- An unchanged_since_previous entry reuses the prior commits and readme
+  from a matching observation and still processes the latest releases.
 - History rewrite, archived, stale and recovered rules are unchanged from
   step 1.
 - Game association: own evidence or inheritance is recomputed after every
@@ -43,7 +45,7 @@ plan and the review findings):
 import copy
 
 from . import forks, games, model, schema, text
-from .store import get_observation, put_observation
+from .store import can_reuse_commits_and_readme, get_observation, put_observation
 
 MAX_AFFECTED_LISTED = 100
 
@@ -406,6 +408,11 @@ def _merge_ancestry(obs, repo, run_at):
 
 def _apply_success(index, obs, repo, run_at, config, emitted):
     """Update an observation from a fetch with state ok; append events. Returns the new SHAs."""
+    reused = repo.get("unchanged_since_previous", False)
+    pushed_at = repo.get("pushed_at")
+    if reused and not can_reuse_commits_and_readme(obs, pushed_at, repo["default_branch"]):
+        raise schema.SchemaError("repository %d: unchanged_since_previous requires a matching prior observation with an ok refresh and a commits baseline" % repo["repository_id"])
+    obs["pushed_at"] = pushed_at
     was_notified = obs["stale_notified"]
     failures_before = obs["consecutive_failures"]
     prev_archived = obs["archived"]
@@ -417,12 +424,15 @@ def _apply_success(index, obs, repo, run_at, config, emitted):
 
     partial = _merge_ancestry(obs, repo, run_at)
     for field in _PRESERVED_FIELDS:
+        if reused and field == "readme_excerpt":
+            continue
         if repo[field] is None:
             partial = True
         else:
             obs[field] = repo[field]
-    refreshed = repo["commits"] is not None or repo["releases"] is not None
-    if repo["commits"] is None or repo["releases"] is None:
+    commits_available = reused or repo["commits"] is not None
+    refreshed = commits_available or repo["releases"] is not None
+    if not commits_available or repo["releases"] is None:
         partial = True
     obs["partial"] = partial
     obs["fetch_state"] = "ok"

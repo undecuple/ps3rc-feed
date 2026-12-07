@@ -422,6 +422,8 @@ REPOSITORY = Obj(
         "archived": Nullable(Bool()),
         "stars": Nullable(NonNegInt()),
         "default_branch": Nullable(Text(MAX_TAG)),
+        "pushed_at": Nullable(TIMESTAMP),
+        "unchanged_since_previous": Bool(),
         "fetch_state": Enum(FETCH_STATES),
         "commits_complete": Nullable(Bool()),
         # Commits are the branch window in chronological order: the last
@@ -438,7 +440,7 @@ REPOSITORY = Obj(
         # Comparison against the parent, as the fetch layer reported it.
         "comparison": None,  # set below once COMPARISON exists
     },
-    optional=("head_sha", "rewrite_hint", "html_url_claimed", "comparison"),
+    optional=("head_sha", "rewrite_hint", "html_url_claimed", "comparison", "pushed_at", "unchanged_since_previous"),
 )
 
 COMPARISON_STATES = ("complete", "partial", "unavailable", "not_comparable")
@@ -565,8 +567,9 @@ RUN = Obj(
                 # unavailable): recorded with commits [] and commits_complete false, but
                 # they do not make the run incomplete. Absent in older runs.
                 "commits_unavailable": NonNegInt(),
+                "unchanged_skipped": Int(0, MAX_REPOSITORIES),
             },
-            optional=("filtered_out", "denied", "skipped_searches", "commits_unavailable"),
+            optional=("filtered_out", "denied", "skipped_searches", "commits_unavailable", "unchanged_skipped"),
         ),
     },
     optional=("fictional", "rejected_fields", "collection_report"),
@@ -612,6 +615,12 @@ def validate_run(run):
         seen.add(rid)
         if repo["owner"] != repo["full_name"].split("/")[0]:
             raise SchemaError("run.repositories[%d]: owner does not match full_name" % i)
+        if repo.get("unchanged_since_previous") and (
+            repo.get("pushed_at") is None
+            or repo["fetch_state"] != "ok"
+            or any(repo.get(field) is not None for field in ("commits", "commits_complete", "head_sha", "rewrite_hint", "readme_excerpt"))
+        ):
+            raise SchemaError("run.repositories[%d]: unchanged_since_previous requires a known pushed_at, ok metadata and no commits or readme data" % i)
         if repo["commits"]:
             shas = [c["sha"] for c in repo["commits"]]
             if len(set(shas)) != len(shas):
@@ -774,6 +783,7 @@ OBSERVATION = Obj(
         "archived": Nullable(Bool()),
         "stars": Nullable(NonNegInt()),
         "default_branch": Nullable(Text(MAX_TAG)),
+        "pushed_at": Nullable(TIMESTAMP),
         "stale": Bool(),
         "partial": Bool(),
         "fetch_state": Enum(FETCH_STATES),
@@ -804,7 +814,8 @@ OBSERVATION = Obj(
         "comparison": COMPARISON_STORED,
         "comparison_status": COMPARISON_STATUS,
         "comparison_history": List(COMPARISON_HISTORY, MAX_HISTORY),
-    }
+    },
+    optional=("pushed_at",),
 )
 
 SEARCH_STATUS = Obj({"complete": Bool(), "repository_ids": List(PositiveId(), MAX_IDS), "last_run_at": TIMESTAMP})
