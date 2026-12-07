@@ -308,6 +308,7 @@ def check_publish_guard(text):
     expected = {
         "publish-state": gate + " && " + PUBLISHABLE,
         "publish-history": gate + " && " + PUBLISHABLE,
+        "build-site": gate + " && " + PUBLISHABLE + " && needs.collect.outputs.first_run == 'false'",
         "deploy": gate + " && " + PUBLISHABLE + " && needs.collect.outputs.first_run == 'false'",
     }
     for job, condition in expected.items():
@@ -322,7 +323,8 @@ def check_publish_guard(text):
 NEEDS = {
     "publish-state": "    needs: collect",
     "publish-history": "    needs: collect",
-    "deploy": "    needs: [collect, publish-state]",
+    "build-site": "    needs: [collect, publish-state]",
+    "deploy": "    needs: [collect, publish-state, build-site]",
 }
 HISTORY_LINES = [
     "          git ls-remote --exit-code --heads origin refs/heads/feed-history > /dev/null || rc=$?",
@@ -359,6 +361,23 @@ def check_history_job(text):
     return problems
 
 
+def check_page_jobs(text):
+    """Only the deploy job may hold the id token and deploy; the build job only builds and uploads, with read access."""
+    problems = []
+    all_jobs = jobs(text)
+    build = "\n".join(all_jobs.get("build-site", []))
+    deploy = "\n".join(all_jobs.get("deploy", []))
+    if "id-token" in build:
+        problems.append("build-site has the id token")
+    if "actions/deploy-pages@" in build:
+        problems.append("build-site deploys")
+    if "actions/upload-pages-artifact@" in deploy or "actions/checkout@" in deploy:
+        problems.append("deploy builds or uploads")
+    if "contents:" in deploy:
+        problems.append("deploy declares a contents permission")
+    return problems
+
+
 def check_export_config(text):
     """Every export call in the Export step passes the reviewed config, so its deny list prunes the saved state."""
     _, steps = split_steps(jobs(text).get("collect", []))
@@ -387,6 +406,7 @@ def refresh_problems(text):
         + check_triggers(text)
         + check_publish_guard(text)
         + check_history_job(text)
+        + check_page_jobs(text)
         + check_export_config(text)
     )
 
@@ -417,7 +437,7 @@ class WorkflowFiles(unittest.TestCase):
         self.assertEqual(refresh_problems(self.refresh), [])
 
     def test_refresh_jobs(self):
-        self.assertEqual(sorted(jobs(self.refresh)), ["collect", "deploy", "publish-history", "publish-state"])
+        self.assertEqual(sorted(jobs(self.refresh)), ["build-site", "collect", "deploy", "publish-history", "publish-state"])
 
     def test_other_workflows(self):
         for name in sorted(os.listdir(WORKFLOWS)):
@@ -445,16 +465,32 @@ class WorkflowFiles(unittest.TestCase):
         self.assertEqual(check_pinned(text), [])
         self.assertEqual(check_checkout_credentials(text), [])
 
-    def test_deploy_is_tried_twice_and_fails_if_both_fail(self):
-        for name in ("pages.yml", "refresh.yml"):
-            text = read(os.path.join(WORKFLOWS, name))
-            first = "      - id: deployment\n        continue-on-error: true\n        uses: actions/deploy-pages@"
-            retry = "      - id: deployment_retry\n        if: steps.deployment.outcome == 'failure'\n        uses: actions/deploy-pages@"
-            self.assertIn(first, text, name)
-            self.assertIn(retry, text, name)
-            self.assertEqual(text.count("actions/deploy-pages@"), 2, name)
-            self.assertEqual(text.count("continue-on-error"), 1, name)  # the retry itself may not hide a failure
-            self.assertIn("steps.deployment_retry.outputs.page_url || steps.deployment.outputs.page_url", text, name)
+    def test_upload_and_deploy_are_separate_jobs_and_deploy_is_tried_three_times(self):
+        # The upload has to be finished and visible before deploy-pages looks for it, so it is another job; a deploy
+        # that fails is tried again after 30 s and after 90 s, and the job fails only if the last attempt fails.
+        for name, build in (("pages.yml", "build"), ("refresh.yml", "build-site")):
+            with self.subTest(name=name):
+                text = read(os.path.join(WORKFLOWS, name))
+                all_jobs = jobs(text)
+                self.assertIn("deploy", all_jobs)
+                self.assertEqual(sum("actions/upload-pages-artifact@" in line for line in all_jobs[build]), 1)
+                self.assertEqual(sum("actions/deploy-pages@" in line for line in all_jobs[build]), 0)
+                deploy = "\n".join(all_jobs["deploy"])
+                self.assertEqual(deploy.count("actions/deploy-pages@"), 3)
+                self.assertNotIn("actions/upload-pages-artifact@", deploy)
+                self.assertNotIn("actions/checkout@", deploy)
+                self.assertEqual(deploy.count("continue-on-error"), 2)  # the last attempt may not hide a failure
+                self.assertIn("      - id: deployment\n        continue-on-error: true\n        uses: actions/deploy-pages@", deploy)
+                self.assertIn("      - id: retry\n        if: steps.deployment.outcome == 'failure'\n        continue-on-error: true\n        uses: actions/deploy-pages@", deploy)
+                self.assertIn("      - id: retry2\n        if: steps.deployment.outcome == 'failure' && steps.retry.outcome == 'failure'\n        uses: actions/deploy-pages@", deploy)
+                self.assertIn("run: sleep 30", deploy)
+                self.assertIn("run: sleep 90", deploy)
+                self.assertIn("steps.retry2.outputs.page_url || steps.retry.outputs.page_url || steps.deployment.outputs.page_url", deploy)
+                head, _ = split_steps(all_jobs["deploy"])
+                self.assertIn("    needs: build" if name == "pages.yml" else "    needs: [collect, publish-state, build-site]", head)
+                self.assertIn("      pages: write", head)
+                self.assertIn("      id-token: write", head)
+                self.assertNotIn("      contents: write", head)
 
     def test_pinned_shas_are_the_ones_already_used(self):
         def pins(text):
@@ -587,6 +623,8 @@ MUTATIONS = [
     ("history skips first runs", "needs.collect.outputs.repos != '0'\n    runs-on: ubuntu-latest\n    timeout-minutes: 15",
      "needs.collect.outputs.repos != '0' && needs.collect.outputs.first_run == 'false'\n    runs-on: ubuntu-latest\n    timeout-minutes: 15"),
     ("deploy waits for history", "    needs: [collect, publish-state]", "    needs: [collect, publish-state, publish-history]"),
+    ("deploy without the build", "    needs: [collect, publish-state, build-site]", "    needs: [collect, publish-state]"),
+    ("build-site gets the id token", "    permissions:\n      contents: read\n      pages: write\n    steps:", "    permissions:\n      contents: read\n      pages: write\n      id-token: write\n    steps:"),
     ("publish-state waits for history", "    needs: collect\n    if: vars.REFRESH_ENABLED == 'true' && (needs.collect.outputs.stopped == '' || needs.collect.outputs.stopped == 'budget') && needs.collect.outputs.repos != '' && needs.collect.outputs.repos != '0'\n    runs-on: ubuntu-latest\n    timeout-minutes: 10",
      "    needs: [collect, publish-history]\n    if: vars.REFRESH_ENABLED == 'true' && (needs.collect.outputs.stopped == '' || needs.collect.outputs.stopped == 'budget') && needs.collect.outputs.repos != '' && needs.collect.outputs.repos != '0'\n    runs-on: ubuntu-latest\n    timeout-minutes: 10"),
     ("token in history update", "      - name: Update the history\n", "      - name: Update the history\n        env:\n          GITHUB_TOKEN: ${{ github.token }}\n"),

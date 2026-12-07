@@ -280,7 +280,7 @@ hours, measured in November 2026), so do not expect a fresh page every hour. One
 4. Saves `state.json`, `feed.json` and `manifest.json` on the `feed-state` branch. Each run replaces the branch with
    one commit. Run files are never committed. A feed with under half the repositories of the committed
    `site/data/feed.json` is refused.
-5. Runs the site tests and deploys the page with the new feed, except after a first run.
+5. Runs the site tests, builds and uploads the page with the new feed, and deploys it in a separate job (up to three attempts, 30 and 90 seconds apart), except after a first run.
 6. Adds the run to the `feed-history` branch, on a first run too. This job runs beside steps 4 and 5, and its
    failure does not stop them.
 
