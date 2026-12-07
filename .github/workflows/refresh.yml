@@ -286,10 +286,9 @@ jobs:
           git push -q "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" HEAD:refs/heads/feed-history
           echo "feed-history updated"
 
-  deploy:
-    # Deploys what publish-state pushed, so the page never shows a feed the saved state does not hold.
-    # A push to feed-state starts no other workflow, so the deployment happens here, except after a first
-    # run: that feed is reviewed on the feed-state branch and deployed by starting the pages workflow by hand.
+  build-site:
+    # Builds the page from what publish-state pushed and uploads it. The deploy is a separate job, so the upload
+    # has finished and is visible before the deploy step looks for it.
     needs: [collect, publish-state]
     if: vars.REFRESH_ENABLED == 'true' && (needs.collect.outputs.stopped == '' || needs.collect.outputs.stopped == 'budget') && needs.collect.outputs.repos != '' && needs.collect.outputs.repos != '0' && needs.collect.outputs.first_run == 'false'
     runs-on: ubuntu-latest
@@ -297,13 +296,6 @@ jobs:
     permissions:
       contents: read
       pages: write
-      id-token: write
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment_retry.outputs.page_url || steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -338,12 +330,42 @@ jobs:
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: out
-      # This step has failed by itself five times with "Fetching artifact metadata failed" right after the
-      # artifact was uploaded; the one re-run so far worked. So it is tried once more when it fails, and the
-      # job fails only if both attempts fail.
+
+  deploy:
+    # Deploys what publish-state pushed, so the page never shows a feed the saved state does not hold.
+    # A push to feed-state starts no other workflow, so the deployment happens here, except after a first
+    # run: that feed is reviewed on the feed-state branch and deployed by starting the pages workflow by hand.
+    needs: [collect, publish-state, build-site]
+    if: vars.REFRESH_ENABLED == 'true' && (needs.collect.outputs.stopped == '' || needs.collect.outputs.stopped == 'budget') && needs.collect.outputs.repos != '' && needs.collect.outputs.repos != '0' && needs.collect.outputs.first_run == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.retry2.outputs.page_url || steps.retry.outputs.page_url || steps.deployment.outputs.page_url }}
+    steps:
+      # The deploy step has failed right after a successful upload ("Fetching artifact metadata failed"), and in the
+      # refresh of 2026-12-03 two attempts one after the other both failed. The artifact is there, so the step is tried
+      # again in the same run, without a rebuild: after 30 s, then after 90 s. The job fails only if the last attempt
+      # fails too.
       - id: deployment
         continue-on-error: true
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-      - id: deployment_retry
+      - name: Wait before the second deploy attempt
         if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+      - id: retry
+        if: steps.deployment.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Wait before the third deploy attempt
+        if: steps.deployment.outcome == 'failure' && steps.retry.outcome == 'failure'
+        run: sleep 90
+      - id: retry2
+        if: steps.deployment.outcome == 'failure' && steps.retry.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

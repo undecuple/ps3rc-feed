@@ -31,17 +31,15 @@ jobs:
         working-directory: site
         run: node --test
 
-  deploy:
+  build:
+    # Builds the page and uploads it. The deploy is a separate job, so the upload has finished and is visible
+    # before the deploy step looks for it.
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment_retry.outputs.page_url || steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,12 +79,34 @@ jobs:
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: out
-      # This step has failed by itself five times with "Fetching artifact metadata failed" right after the
-      # artifact was uploaded; the one re-run so far worked. So it is tried once more when it fails, and the
-      # job fails only if both attempts fail.
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.retry2.outputs.page_url || steps.retry.outputs.page_url || steps.deployment.outputs.page_url }}
+    steps:
+      # The deploy step has failed right after a successful upload ("Fetching artifact metadata failed"). The artifact
+      # is there, so the step is tried again in the same run, without a rebuild: after 30 s, then after 90 s. The job
+      # fails only if the last attempt fails too.
       - id: deployment
         continue-on-error: true
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-      - id: deployment_retry
+      - name: Wait before the second deploy attempt
         if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+      - id: retry
+        if: steps.deployment.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Wait before the third deploy attempt
+        if: steps.deployment.outcome == 'failure' && steps.retry.outcome == 'failure'
+        run: sleep 90
+      - id: retry2
+        if: steps.deployment.outcome == 'failure' && steps.retry.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

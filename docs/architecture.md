@@ -75,8 +75,8 @@ flowchart LR
    and the new state. Runs with skips need matching observations, either from `--state-in` or from earlier runs
    in the same replay. Skips carry forward the previous commits and README excerpt.
 3. The workflow checks the output before anything is published. `publish-state` saves the state to `feed-state`,
-   and `publish-history` updates `feed-history` independently. Deployment requires `collect` and `publish-state`
-   to succeed and skips the first refresh.
+   and `publish-history` updates `feed-history` independently. The page is built after `collect` and `publish-state` succeed and deployed in a
+   separate job; both skip the first refresh.
 4. The deploy step renders `static.html` and `feed.atom` from the feed (`site/tools/render_*.js`).
 
 ## Control flow of the workflows
@@ -87,11 +87,12 @@ flowchart TB
   subgraph refresh["refresh.yml - runs only when REFRESH_ENABLED is true"]
     c["collect"] --> ps["publish-state"]
     c --> ph["publish-history"]
-    c --> d["deploy<br/>skips the first refresh"]
-    ps --> d
+    c --> b["build-site<br/>skips the first refresh"]
+    ps --> b
+    b --> d["deploy<br/>three attempts"]
   end
   refresh -- completed --> disc["discord.yml<br/>not enabled"]
-  push["push to main (path-filtered)"] --> pages["pages.yml<br/>test + deploy site"]
+  push["push to main (path-filtered)"] --> pages["pages.yml<br/>test, build, deploy site"]
   manual["manual dispatch"] --> pages
   pr["push to main / pull request"] --> tests["tests.yml<br/>unittest + node --test"]
 ```
