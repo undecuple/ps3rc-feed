@@ -103,6 +103,26 @@ class F1LinearParsingAndLoadBounds(CollectorTestCase):
         self.assertEqual(e["event_id"], model.commits_event_id(100, [sha(n) for n, _ in many]))
 
 
+class F2aCommitMessagesAreNotKept(CollectorTestCase):
+    def test_a_state_saved_with_messages_is_trimmed_by_the_next_run(self):
+        from collector import events, store
+
+        state = store.empty_state()
+        events.apply_run(state, run(T(5), [repo(commits=[(1, T(1)), (2, T(1))])]))
+        obs = state["repositories"]["100"]
+        # What an older collector saved.
+        obs["observed_commits"][sha(1)]["message"] = "x" * 2000
+        before = {k: dict(v) for k, v in obs["observed_commits"].items()}
+        events.apply_run(state, run(T(6), [repo(commits=[(1, T(1)), (2, T(1)), (3, T(6))])]))
+        kept = state["repositories"]["100"]["observed_commits"]
+        self.assertEqual(sorted(kept), [sha(1), sha(2), sha(3)])
+        for key, commit in kept.items():
+            self.assertEqual(commit["message"], "")
+            if key in before:
+                self.assertEqual(commit["committed_at"], before[key]["committed_at"])
+                self.assertEqual(commit["first_observed_at"], before[key]["first_observed_at"])
+
+
 class F2BaselinePerRepository(CollectorTestCase):
     HISTORY = [(n, T(1)) for n in range(1, 201)]
     RELEASES = [(i, "v%d" % i) for i in range(1, 51)]

@@ -200,12 +200,10 @@ class HostileTextTests(CollectorTestCase):
         self.assertEqual(obs["readme_excerpt"], src["readme_excerpt"])
         from collector import schema
 
-        # Stored as data, verbatim up to the load-time bound (cut, not altered).
+        # Commit messages are not kept in the state (it would grow without bound); the commit itself is.
         for commit in src["commits"]:
-            self.assertEqual(
-                obs["observed_commits"][commit["sha"]]["message"],
-                commit["message"][: schema.MAX_MESSAGE],
-            )
+            self.assertEqual(obs["observed_commits"][commit["sha"]]["message"], "")
+            self.assertEqual(obs["observed_commits"][commit["sha"]]["committed_at"], commit["committed_at"])
         self.assertTrue(any(len(c["message"]) > schema.MAX_MESSAGE for c in src["commits"]))
         e = events[1][0]
         # Renderer-facing fields never carry raw repository text.

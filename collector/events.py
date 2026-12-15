@@ -139,7 +139,7 @@ def _record_commits(obs, repo, run_at):
         if sha not in obs["observed_commits"]:
             obs["observed_commits"][sha] = {
                 "committed_at": commit["committed_at"],
-                "message": commit["message"],
+                "message": "",
                 "first_observed_at": run_at,
             }
             new_shas.append(sha)
@@ -876,6 +876,19 @@ def _apply(state, run, config):
     return emitted
 
 
+def _drop_commit_messages(state):
+    """Empty the stored commit messages.
+
+    Nothing reads them back: only the sha and committed_at of an observed commit are used. They made up
+    over half of a 66 MB state file, which GitHub refuses to take at 100 MB. The field stays (empty) so
+    older states and the schema are unchanged; a state saved before this still loads and is trimmed by
+    its next run.
+    """
+    for obs in state["repositories"].values():
+        for commit in obs["observed_commits"].values():
+            commit["message"] = ""
+
+
 def apply_run(state, run, config=None):
     """Apply one run to the state atomically. Returns the events it emitted.
 
@@ -892,6 +905,7 @@ def apply_run(state, run, config=None):
         raise RunOrderError("run at %s is older than the last applied run at %s" % (run_at, state["last_run_at"]))
 
     work = copy.deepcopy(state)
+    _drop_commit_messages(work)
     emitted = _apply(work, run, config)
 
     known_ids = set(e["event_id"] for e in work["events"])
