@@ -106,6 +106,7 @@ flowchart TB
 | Static list | `node site/tools/render_static.js <feed> <out>` | one HTML file, no script |
 | Atom feed | `node site/tools/render_atom.js <feed> <out>` | newest 100 discovered/release events |
 | Browser check | `sh site/tools/browser_check.sh` | headless Chromium, local only |
+| Banner images | `python3 tools/render_banner.py` | rewrites `docs/assets/banner.png` and `banner@2x.png` from the IBM Plex Mono file; `--check` compares |
 
 ## Modules
 
