@@ -6,6 +6,10 @@
 
 <p align="center">An automated, unofficial activity feed for PS3 recompilation projects on GitHub.</p>
 
+> **No longer updated.** This feed was frozen on 2026-12-21: the scheduled refresh is off, the page shows the last
+> collection, and the repository stays online. Corrections and removal requests are still read; see
+> [Corrections, removals and security](#corrections-removals-and-security).
+
 <p align="center">
   <a href="https://github.com/undecuple/ps3rc-feed/actions/workflows/tests.yml"><img alt="tests" src="https://img.shields.io/github/actions/workflow/status/undecuple/ps3rc-feed/tests.yml?branch=main&label=tests&style=flat-square&labelColor=161b22"></a>
   <a href="https://github.com/undecuple/ps3rc-feed/actions/workflows/pages.yml"><img alt="pages" src="https://img.shields.io/github/actions/workflow/status/undecuple/ps3rc-feed/pages.yml?branch=main&label=pages&style=flat-square&labelColor=161b22"></a>
@@ -27,7 +31,7 @@
 
 **Live page:** <https://undecuple.github.io/ps3rc-feed/>. It shows real collected data. A scheduled job refreshes it
 when that job is enabled (it asks to run hourly, but GitHub starts scheduled runs late and sometimes skips them);
-otherwise the data is published by hand. The page shows its own collection time.
+otherwise the data is published by hand. The job has been off since 2026-12-21. The page shows its own collection time.
 
 ## What it is and is not
 

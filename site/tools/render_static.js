@@ -9,6 +9,7 @@ const T = require('../terminal.js');
 const CAP = 200;
 const SORT = { key: 'first-seen', dir: 'desc' };
 
+const FROZEN = 'No longer updated: this feed was frozen on 2026-12-21. The listings are from the last collection and will not change. The repository and this page stay online.';
 const DISCLAIMER = 'Automated, unofficial index. Associations, toolkit detection and activity may be wrong or out of date. A listing does not mean a project is playable, official, safe or endorsed.';
 
 // The same links as the footer of index.html (a test keeps them in step).
@@ -82,6 +83,7 @@ function render(feed, now) {
     '<header class="titlebar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><h1>ps3rc-feed :: static list</h1></header>',
     '<p class="lede">Public GitHub projects that rebuild PlayStation 3 games to run natively (static recompilation), most recently discovered first. This is the version of the page without JavaScript.</p>',
     '<section class="notice" aria-label="Notices">',
+    '<p class="disclaimer frozen">' + esc(FROZEN) + '</p>',
     '<p class="badge"><strong>NOT REAL TIME</strong> <span>' + esc(T.noticeText(data, now)) + '</span></p>',
     '<p class="disclaimer">' + esc(DISCLAIMER) + '</p>',
     '<p class="statusline">' + esc(facts.join(' ')) + '</p>',
@@ -125,4 +127,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { render, repoHref, CAP, DISCLAIMER, FOOTER };
+module.exports = { render, repoHref, CAP, DISCLAIMER, FROZEN, FOOTER };

@@ -32,6 +32,18 @@ savings can start only with the run after it. They are not measured yet.
 The workflow asks for an hourly run. Over 43 gaps between published runs, measured on 2026-11-26, the median was
 7.8 hours (shortest 3.9, longest 13.0). `freshness.yml` fails when the published feed is more than 48 hours old.
 
+## Request cap after the state trim
+
+After #74 the state file is about 29 MB (66 MB before). The first two refreshes on that code used 520 and 466 of 800
+requests and skipped 136 and 160 unchanged repositories, with about 343 repositories still not fetched. The limit
+was then `max_repositories` (190), not the request budget. It was not raised.
+
+## Frozen
+
+The refresh and the freshness check were switched off on 2026-12-21 by setting the repository variable
+`REFRESH_ENABLED` to `false`. To run again, set it back to `true`; nothing else needs to change. The last page stays
+up and shows its own collection time.
+
 ## Workflow tests read the files as text
 
 `tests/test_workflows.py` does not parse YAML. A new job is not covered by the checks written for the old ones: add
