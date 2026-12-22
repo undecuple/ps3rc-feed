@@ -91,6 +91,8 @@ test('the notice, disclaimer and footer match index.html', () => {
   const index = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
   const html = R.render(feedOf([repo(1)]), NOW);
   assert.ok(html.includes(T.noticeText(feedOf([repo(1)]), NOW)));
+  assert.ok(index.includes('<p class="disclaimer frozen">' + R.FROZEN + '</p>'));
+  assert.ok(html.includes('<p class="disclaimer frozen">' + R.FROZEN + '</p>'));
   assert.ok(index.includes('<p class="disclaimer">' + R.DISCLAIMER + '</p>'));
   assert.ok(html.includes('<p class="disclaimer">' + R.DISCLAIMER + '</p>'));
   const footer = /<footer class="links">([\s\S]*?)<\/footer>/.exec(index)[1];

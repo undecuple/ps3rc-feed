@@ -2,6 +2,7 @@
 
 How the code is laid out, how data moves through it, and where to start when you change something.
 Python 3.14 standard library only for the collector; Node 20 or newer (no dependencies) for the site and its tests.
+Failures seen and measurements from running it: [operations.md](operations.md).
 
 ## Layers
 
